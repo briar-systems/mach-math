@@ -8,3 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed` and `Security`, and marks a breaking change inside the entry.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-08
+
+### Added
+
+- `math.mat4`: the `Mat4` record with identity, zero, add, subtract, scale, multiply, matrix-vector multiply, transpose, determinant, and an inverse that returns `opt[Mat4]` for singular matrices.
+- `math.quat`: quaternions as `f32x4` with identity, multiply, conjugate, dot, length, normalize, nlerp and slerp.
+- Targets for Linux, Windows and macOS on x86_64 and AArch64, built with Mach 7 and `std` `^10`.
