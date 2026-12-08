@@ -14,11 +14,8 @@ Add the dependency to `mach.toml`:
 ```toml
 [dep.math]
 git = "https://github.com/briar-systems/mach-math"
-ref = "commit/<id>"
+version = "^0.1.0"
 ```
-
-mach-math has no release yet, so pin a commit on `main`. Once 0.1.0 is tagged,
-select it by version instead: `version = "^0.1.0"`.
 
 Then import each module by its source path in the package:
 
