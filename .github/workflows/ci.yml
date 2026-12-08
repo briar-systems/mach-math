@@ -1,0 +1,79 @@
+name: CI
+
+# every pull request and merge group builds and tests on linux. a dispatch can name other
+# runners to test a change on windows or darwin before it merges.
+
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: runners to test on, as a JSON array, e.g. ["macos-15", "windows-latest"]
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MACH_VERSION: 6.10.1
+  MACH_REF: ac39ae9f12a6075605ef2670f1638d8418c87839
+
+jobs:
+  # every runner builds every artifact for every target and tests the ones it can run
+  test:
+    name: test (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners || '["ubuntu-latest"]') }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      # until a 7.x release exists, the package is tested with a compiler built from the
+      # pinned MACH_REF, since the released seed cannot read its manifest keys
+      - name: restore the pinned mach
+        id: mach
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/mach
+          key: mach-${{ runner.os }}-${{ runner.arch }}-${{ env.MACH_VERSION }}-${{ env.MACH_REF }}
+      - name: build the pinned mach
+        if: steps.mach.outputs.cache-hit != 'true'
+        run: |
+          export MACH_INSTALL_DIR="$RUNNER_TEMP/seed"
+          url="https://raw.githubusercontent.com/briar-systems/mach/v$MACH_VERSION/dist"
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then
+            pwsh -NoProfile -Command "irm $url/install.ps1 | iex"
+            exe=.exe
+          else
+            curl -fsSL "$url/install.sh" | sh
+          fi
+          git init --quiet "$RUNNER_TEMP/mach-src"
+          cd "$RUNNER_TEMP/mach-src"
+          git fetch --quiet --depth 1 https://github.com/briar-systems/mach "$MACH_REF"
+          git checkout --quiet FETCH_HEAD
+          mkdir -p "$RUNNER_TEMP/mach"
+          bash .github/scripts/seed-build.sh "$MACH_INSTALL_DIR/mach$exe" "$RUNNER_TEMP/mach/mach$exe"
+      - run: echo "$RUNNER_TEMP/mach" >> "$GITHUB_PATH"
+      - run: mach dep pull .
+      - if: strategy.job-index == 0
+        run: mach fmt --check .
+      - run: mach build . --all
+      - run: mach test . --all --timeout 10m
+
+  gate:
+    if: always()
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 1 || 0 }}
