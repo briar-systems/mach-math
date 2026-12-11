@@ -313,7 +313,7 @@ test mat4_determinant__diagonal_product_and_singular_zero {
     if (!mnear(mat4_determinant(diag), 120.0)) { ret 1; }
     val sing: Mat4 = Mat4{rows: [4]f32x4{
         f32x4{1.0, 2.0, 3.0, 4.0},
-        f32x4{2.0, 4.0, 6.0, 8.0}, # row 1 = 2 * row 0
+        f32x4{2.0, 4.0, 6.0, 8.0},  # row 1 = 2 * row 0
         f32x4{0.0, 1.0, 0.0, 1.0},
         f32x4{1.0, 0.0, 1.0, 0.0}
     }};

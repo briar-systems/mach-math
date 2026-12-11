@@ -20,7 +20,7 @@ mach build .
 The library artifact is `math`, whose entry is `src/lib/math.mach`.
 
 Dependencies are `[dep.<name>]` tables in `mach.toml`, and the exact commit of
-each is the committed gitlink under `dep/`. There is no lock file.
+each is its `pin` key there. There is no lock file, and `dep/` is not tracked.
 `mach dep pull .` realizes the committed pins and `mach dep update` moves them.
 
 
