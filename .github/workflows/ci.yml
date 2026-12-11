@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  merge_group:
   workflow_dispatch:
     inputs:
       runners:
@@ -23,7 +24,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  MACH_VERSION: 7.12.0
+  MACH_VERSION: 8.0.1
   PROFILE: ${{ inputs.profile || 'debug' }}
 
 jobs:

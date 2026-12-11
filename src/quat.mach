@@ -142,7 +142,7 @@ fun near(a: f32, b: f32) bool {
 }
 
 test quat_mul__composes_rotations_and_inverts_by_conjugate {
-    val s: f32   = 0.70710677; # sin/cos of 45 degrees
+    val s: f32   = 0.70710677;  # sin/cos of 45 degrees
     val a: f32x4 = f32x4{0.0, 0.0, s, s};
     val r: f32x4 = quat_mul(a, a);
     # two 90-degree z rotations compose to (0, 0, 1, 0)
