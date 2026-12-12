@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-12
+
+### Added
+
+- `math.scalar`: `ln`, `log2`, `log10`, `exp`, `exp2` and `pow` at f32 and f64 (`ln_f64`, `pow_f32` and so on). Each is faithfully rounded, with IEEE 754 special cases, overflow and subnormal results handled, and uses no libc (#17).
+
 ## [0.1.1] - 2026-12-11
 
 ### Changed
