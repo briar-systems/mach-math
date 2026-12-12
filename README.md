@@ -5,7 +5,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/briar-systems/mach-math?color=FF00FF&labelColor=000000" alt="License"></a>
 </p>
 
-**A Mach library for vector-space math, starting with 4x4 matrices and quaternions.**
+**A Mach library for vector-space and scalar math: 4x4 matrices, quaternions, and exponentials, logarithms and powers.**
 
 ## Usage
 
@@ -22,9 +22,12 @@ Then import each module by its source path in the package:
 ```mach
 use math.mat4;
 use math.quat;
+use math.scalar;
 ```
 
-`math.mat4` holds 4x4 matrices and `math.quat` holds quaternions.
+`math.mat4` holds 4x4 matrices, `math.quat` holds quaternions, and
+`math.scalar` holds `ln`, `log2`, `log10`, `exp`, `exp2` and `pow` at f32 and
+f64, each faithfully rounded.
 
 
 ## Contributing

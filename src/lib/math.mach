@@ -1,8 +1,10 @@
-# vector-space math, the modules the prebuilt math artifact carries
-# 4x4 matrices in math.mat4 and quaternions in math.quat
+# vector-space and scalar math, the modules the prebuilt math artifact carries
+# 4x4 matrices in math.mat4, quaternions in math.quat, and exponentials,
+# logarithms and powers in math.scalar
 
 # the startup a test dispatcher of this library links
 use std.runtime;
 
 fwd math.mat4;
 fwd math.quat;
+fwd math.scalar;
