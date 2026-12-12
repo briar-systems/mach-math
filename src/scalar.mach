@@ -1,4 +1,5 @@
 # scalar exponentials, logarithms and powers at f32 and f64
+# both kernels adapt ARM optimized-routines exp and pow, MIT, notice in scalar.LICENSE
 #
 # the logarithm is table driven. it writes x as 2^k * z with z in [0.7057,
 # 1.4115), takes c near z from a 128-entry table holding 1 / c and ln c (a
