@@ -5,8 +5,10 @@
 # 43-bit head and a tail), and evaluates a degree 8 polynomial for ln(z / c)
 # with |z / c - 1| < 0.0058. the result is ln x as a double-double. ln rounds
 # it once, log2 and log10 first multiply it by a double-double constant, and
-# pow takes it whole. ln, log2 and log10 are measured at 0.50001 ulp and stated
-# as under 0.51 ulp, and pow is measured under 0.507 ulp.
+# pow takes it whole. its relative error is measured at 2^-67.6, so ln, log2
+# and log10 are measured at 0.50001 ulp and stated as under 0.51 ulp. pow is
+# measured at 0.516 ulp and estimated under 0.54 ulp, the most for x near 1 and
+# y ln x near the ends of exp's range.
 #
 # the exponential is table driven, measured under 0.51 ulp and stated as under
 # 0.52 ulp. it reduces z to (k + j / 128) * ln2 + r with |r| <= ln2 / 256, reads
@@ -44,13 +46,13 @@ val INV_LN10_TAIL: f64 = 1.098319650216765e-17;
 # z's range as bits is [LOG_OFF, LOG_OFF + 2^52), split by bits 45 to 51 into the table's 128 entries, after ARM optimized-routines pow (MIT)
 val LOG_OFF: u64 = 0x3fe6955500000000;  # the bits of 0x1.69555p-1
 
-# ln(1 + r) - r + r^2 / 2 = a r^3 (A1 + r A2 + a r^2 (A3 + r A4 + a r^2 (A5 + r A6))) with a = -1/2, relative error 2^-68.8 for r in [-0.00564, 0.00574]
-val LOG_A1: f64 = -0.6666666666666681;
-val LOG_A2: f64 = 0.4999999999999733;
-val LOG_A3: f64 = 0.7999999994486893;
-val LOG_A4: f64 = -0.6666666719925404;
-val LOG_A5: f64 = -1.1429145924329418;
-val LOG_A6: f64 = 0.9997815955527068;
+# ln(1 + r) - r + r^2 / 2 = a r^3 (A1 + r A2 + a r^2 (A3 + r A4 + a r^2 (A5 + r A6))) with a = -1/2, relative error 2^-69.5 for r in [-0.00564, 0.00574]
+val LOG_A1: f64 = -0.666666666666668;
+val LOG_A2: f64 = 0.49999999999996964;
+val LOG_A3: f64 = 0.7999999994972804;
+val LOG_A4: f64 = -0.666666672718823;
+val LOG_A5: f64 = -1.1429117383151137;
+val LOG_A6: f64 = 0.999741412482955;
 
 # entry i holds 1 / c, ln c rounded to a multiple of 2^-43, and the rest of ln c, for c near the middle of z's ith subrange.
 # 1 / c has at most 8 bits so z / c - 1 is exact, and the two entries beside 1 hold c = 1 so ln 1 is +0
