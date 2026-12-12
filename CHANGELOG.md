@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-12
+
+### Changed
+
+- `exp`, `exp2` and `pow` share a table-driven kernel with a degree 5 polynomial in place of the 13-term Taylor series, about 2.4x faster on exp-heavy code and within 0.52 ulp, using FMA where the target has it (#20).
+
 ## [0.1.2] - 2026-12-12
 
 ### Added
