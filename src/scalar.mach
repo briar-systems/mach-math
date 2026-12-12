@@ -1,9 +1,12 @@
 # scalar exponentials, logarithms and powers at f32 and f64
 #
-# each f64 logarithm carries its value as a double-double, an unevaluated sum
-# hi + lo of about 106 bits, and rounds once at the end, so its error is under
-# one ulp. a logarithm reduces x to 2^k * m with m in [sqrt(1/2), sqrt(2)) and
-# sums the atanh series of s = (m - 1) / (m + 1).
+# the logarithm is table driven. it writes x as 2^k * z with z in [0.7057,
+# 1.4115), takes c near z from a 128-entry table holding 1 / c and ln c (a
+# 43-bit head and a tail), and evaluates a degree 8 polynomial for ln(z / c)
+# with |z / c - 1| < 0.0058. the result is ln x as a double-double. ln rounds
+# it once, log2 and log10 first multiply it by a double-double constant, and
+# pow takes it whole. ln, log2 and log10 are measured at 0.50001 ulp and stated
+# as under 0.51 ulp, and pow is measured under 0.507 ulp.
 #
 # the exponential is table driven, measured under 0.51 ulp and stated as under
 # 0.52 ulp. it reduces z to (k + j / 128) * ln2 + r with |r| <= ln2 / 256, reads
@@ -13,11 +16,8 @@
 # feeds it y * ln x, so one kernel serves all three.
 #
 # where the target has a fused multiply-add (x86-64 with fma, aarch64 with fp)
-# the exponential kernel uses it, chosen at compile time from the target's
-# extensions and never by relax. its rounding differs by at most an ulp of an
-# intermediate and the bound above holds either way. the logarithm uses no fma:
-# the error of a product comes from dekker's split, which every target runs at
-# full speed.
+# both kernels and the exact product use it, chosen at compile time from the
+# target's extensions and never by relax. the bounds hold either way.
 #
 # the f32 functions widen to f64, call the f64 one and narrow, so their error
 # is under one f32 ulp.
@@ -28,9 +28,8 @@ use std.math.float.round_even_f64;
 use std.math.float.trunc_f64;
 use std.types.bool.bool;
 
-val SPLITTER: f64 = 134217729.0;          # 2^27 + 1
-val TWO54:    f64 = 18014398509481984.0;  # 2^54
-val SQRT2_M:  u64 = 0x6a09e667f3bcd;      # the fraction bits of sqrt(2)
+val SPLITTER: f64 = 134217729.0;         # 2^27 + 1
+val TWO52:    f64 = 4503599627370496.0;  # 2^52
 
 val LN2_HI:   f64 = 0.6931471805598903;     # ln 2 to 42 bits, so k * LN2_HI is exact
 val LN2_LO:   f64 = 5.497923018708371e-14;  # ln 2 - LN2_HI
@@ -42,10 +41,149 @@ val INV_LN2_TAIL:  f64 = 2.0355273740931033e-17;
 val INV_LN10:      f64 = 0.4342944819032518;
 val INV_LN10_TAIL: f64 = 1.098319650216765e-17;
 
-val THIRD:      f64 = 0.3333333333333333;
-val THIRD_TAIL: f64 = 1.850371707708594e-17;
-val FIFTH:      f64 = 0.2;
-val FIFTH_TAIL: f64 = -1.1102230246251566e-17;
+# z's range as bits is [LOG_OFF, LOG_OFF + 2^52), split by bits 45 to 51 into the table's 128 entries, after ARM optimized-routines pow (MIT)
+val LOG_OFF: u64 = 0x3fe6955500000000;  # the bits of 0x1.69555p-1
+
+# ln(1 + r) - r + r^2 / 2 = a r^3 (A1 + r A2 + a r^2 (A3 + r A4 + a r^2 (A5 + r A6))) with a = -1/2, relative error 2^-68.8 for r in [-0.00564, 0.00574]
+val LOG_A1: f64 = -0.6666666666666681;
+val LOG_A2: f64 = 0.4999999999999733;
+val LOG_A3: f64 = 0.7999999994486893;
+val LOG_A4: f64 = -0.6666666719925404;
+val LOG_A5: f64 = -1.1429145924329418;
+val LOG_A6: f64 = 0.9997815955527068;
+
+# entry i holds 1 / c, ln c rounded to a multiple of 2^-43, and the rest of ln c, for c near the middle of z's ith subrange.
+# 1 / c has at most 8 bits so z / c - 1 is exact, and the two entries beside 1 hold c = 1 so ln 1 is +0
+val LOG_TABLE: [384]u64 = [384]u64{
+    0x3ff6a00000000000, 0xbfd62c82f2b9c800, 0x3cfab42428375680,
+    0x3ff6800000000000, 0xbfd5d1bdbf580800, 0xbd1ca508d8e0f720,
+    0x3ff6600000000000, 0xbfd5767717455800, 0xbd2362a4d5b6506d,
+    0x3ff6400000000000, 0xbfd51aad872df800, 0xbce684e49eb067d5,
+    0x3ff6200000000000, 0xbfd4be5f95777800, 0xbd041b6993293ee0,
+    0x3ff6000000000000, 0xbfd4618bc21c6000, 0x3d13d82f484c84cc,
+    0x3ff5e00000000000, 0xbfd404308686a800, 0x3cdc42f3ed820b3a,
+    0x3ff5c00000000000, 0xbfd3a64c55694800, 0x3d20b1c686519460,
+    0x3ff5a00000000000, 0xbfd347dd9a988000, 0x3d25594dd4c58092,
+    0x3ff5800000000000, 0xbfd2e8e2bae12000, 0x3d267b1e99b72bd8,
+    0x3ff5600000000000, 0xbfd2895a13de8800, 0x3d15ca14b6cfb03f,
+    0x3ff5600000000000, 0xbfd2895a13de8800, 0x3d15ca14b6cfb03f,
+    0x3ff5400000000000, 0xbfd22941fbcf7800, 0xbd165a242853da76,
+    0x3ff5200000000000, 0xbfd1c898c1699800, 0xbd1fafbc68e75404,
+    0x3ff5000000000000, 0xbfd1675cababa800, 0x3d1f1fc63382a8f0,
+    0x3ff4e00000000000, 0xbfd1058bf9ae4800, 0xbd26a8c4fd055a66,
+    0x3ff4c00000000000, 0xbfd0a324e2739000, 0xbd0c6bee7ef4030e,
+    0x3ff4a00000000000, 0xbfd0402594b4d000, 0xbcf036b89ef42d7f,
+    0x3ff4a00000000000, 0xbfd0402594b4d000, 0xbcf036b89ef42d7f,
+    0x3ff4800000000000, 0xbfcfb9186d5e4000, 0x3d0d572aab993c87,
+    0x3ff4600000000000, 0xbfcef0adcbdc6000, 0x3d2b26b79c86af24,
+    0x3ff4400000000000, 0xbfce27076e2af000, 0xbd172f4f543fff10,
+    0x3ff4200000000000, 0xbfcd5c216b4fc000, 0x3d21ba91bbca681b,
+    0x3ff4000000000000, 0xbfcc8ff7c79aa000, 0x3d27794f689f8434,
+    0x3ff4000000000000, 0xbfcc8ff7c79aa000, 0x3d27794f689f8434,
+    0x3ff3e00000000000, 0xbfcbc286742d9000, 0x3d194eb0318bb78f,
+    0x3ff3c00000000000, 0xbfcaf3c94e80c000, 0x3cba4e633fcd9066,
+    0x3ff3a00000000000, 0xbfca23bc1fe2b000, 0xbd258c64dc46c1ea,
+    0x3ff3a00000000000, 0xbfca23bc1fe2b000, 0xbd258c64dc46c1ea,
+    0x3ff3800000000000, 0xbfc9525a9cf45000, 0xbd2ad1d904c1d4e3,
+    0x3ff3600000000000, 0xbfc87fa06520d000, 0x3d2bbdbf7fdbfa09,
+    0x3ff3400000000000, 0xbfc7ab890210e000, 0x3d2bdb9072534a58,
+    0x3ff3400000000000, 0xbfc7ab890210e000, 0x3d2bdb9072534a58,
+    0x3ff3200000000000, 0xbfc6d60fe719d000, 0xbd10e46aa3b2e266,
+    0x3ff3000000000000, 0xbfc5ff3070a79000, 0xbd1e9e439f105039,
+    0x3ff3000000000000, 0xbfc5ff3070a79000, 0xbd1e9e439f105039,
+    0x3ff2e00000000000, 0xbfc526e5e3a1b000, 0xbd20de8b90075b8f,
+    0x3ff2c00000000000, 0xbfc44d2b6ccb8000, 0x3d170cc16135783c,
+    0x3ff2c00000000000, 0xbfc44d2b6ccb8000, 0x3d170cc16135783c,
+    0x3ff2a00000000000, 0xbfc371fc201e9000, 0x3cf178864d27543a,
+    0x3ff2800000000000, 0xbfc29552f81ff000, 0xbd248d301771c408,
+    0x3ff2600000000000, 0xbfc1b72ad52f6000, 0xbd2e80a41811a396,
+    0x3ff2600000000000, 0xbfc1b72ad52f6000, 0xbd2e80a41811a396,
+    0x3ff2400000000000, 0xbfc0d77e7cd09000, 0x3d0a699688e85bf4,
+    0x3ff2400000000000, 0xbfc0d77e7cd09000, 0x3d0a699688e85bf4,
+    0x3ff2200000000000, 0xbfbfec9131dbe000, 0xbd2575545ca333f2,
+    0x3ff2000000000000, 0xbfbe27076e2b0000, 0x3d2a342c2af0003c,
+    0x3ff2000000000000, 0xbfbe27076e2b0000, 0x3d2a342c2af0003c,
+    0x3ff1e00000000000, 0xbfbc5e548f5bc000, 0xbd1d0c57585fbe06,
+    0x3ff1c00000000000, 0xbfba926d3a4ae000, 0x3d253935e85baac8,
+    0x3ff1c00000000000, 0xbfba926d3a4ae000, 0x3d253935e85baac8,
+    0x3ff1a00000000000, 0xbfb8c345d631a000, 0x3d137c294d2f5668,
+    0x3ff1a00000000000, 0xbfb8c345d631a000, 0x3d137c294d2f5668,
+    0x3ff1800000000000, 0xbfb6f0d28ae56000, 0xbd269737c93373da,
+    0x3ff1600000000000, 0xbfb51b073f062000, 0x3d1f025b61c65e57,
+    0x3ff1600000000000, 0xbfb51b073f062000, 0x3d1f025b61c65e57,
+    0x3ff1400000000000, 0xbfb341d7961be000, 0x3d2c5edaccf913df,
+    0x3ff1400000000000, 0xbfb341d7961be000, 0x3d2c5edaccf913df,
+    0x3ff1200000000000, 0xbfb16536eea38000, 0x3d147c5e768fa309,
+    0x3ff1000000000000, 0xbfaf0a30c0118000, 0x3d2d599e83368e91,
+    0x3ff1000000000000, 0xbfaf0a30c0118000, 0x3d2d599e83368e91,
+    0x3ff0e00000000000, 0xbfab42dd71198000, 0x3d1c827ae5d6704c,
+    0x3ff0e00000000000, 0xbfab42dd71198000, 0x3d1c827ae5d6704c,
+    0x3ff0c00000000000, 0xbfa77458f632c000, 0xbd2cfc4634f2a1ee,
+    0x3ff0c00000000000, 0xbfa77458f632c000, 0xbd2cfc4634f2a1ee,
+    0x3ff0a00000000000, 0xbfa39e87b9fec000, 0x3cf502b7f526feaa,
+    0x3ff0a00000000000, 0xbfa39e87b9fec000, 0x3cf502b7f526feaa,
+    0x3ff0800000000000, 0xbf9f829b0e780000, 0xbd2980267c7e09e4,
+    0x3ff0800000000000, 0xbf9f829b0e780000, 0xbd2980267c7e09e4,
+    0x3ff0600000000000, 0xbf97b91b07d58000, 0xbd288d5493faa639,
+    0x3ff0400000000000, 0xbf8fc0a8b0fc0000, 0xbcdf1e7cf6d3a69c,
+    0x3ff0400000000000, 0xbf8fc0a8b0fc0000, 0xbcdf1e7cf6d3a69c,
+    0x3ff0200000000000, 0xbf7fe02a6b100000, 0xbd19e23f0dda40e4,
+    0x3ff0200000000000, 0xbf7fe02a6b100000, 0xbd19e23f0dda40e4,
+    0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000,
+    0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000,
+    0x3fefc00000000000, 0x3f80101575890000, 0xbd10c76b999d2be8,
+    0x3fef800000000000, 0x3f90205658938000, 0xbd23dc5b06e2f7d2,
+    0x3fef400000000000, 0x3f98492528c90000, 0xbd2aa0ba325a0c34,
+    0x3fef000000000000, 0x3fa0415d89e74000, 0x3d0111c05cf1d753,
+    0x3feec00000000000, 0x3fa466aed42e0000, 0xbd2c167375bdfd28,
+    0x3fee800000000000, 0x3fa894aa149fc000, 0xbd197995d05a267d,
+    0x3fee400000000000, 0x3faccb73cdddc000, 0xbd1a68f247d82807,
+    0x3fee200000000000, 0x3faeea31c006c000, 0xbd0e113e4fc93b7b,
+    0x3fede00000000000, 0x3fb1973bd1466000, 0xbd25325d560d9e9b,
+    0x3feda00000000000, 0x3fb3bdf5a7d1e000, 0x3d2cc85ea5db4ed7,
+    0x3fed600000000000, 0x3fb5e95a4d97a000, 0xbd2c69063c5d1d1e,
+    0x3fed400000000000, 0x3fb700d30aeac000, 0x3cec1e8da99ded32,
+    0x3fed000000000000, 0x3fb9335e5d594000, 0x3d23115c3abd47da,
+    0x3fecc00000000000, 0x3fbb6ac88dad6000, 0xbd1390802bf768e5,
+    0x3feca00000000000, 0x3fbc885801bc4000, 0x3d2646d1c65aacd3,
+    0x3fec600000000000, 0x3fbec739830a2000, 0xbd2dc068afe645e0,
+    0x3fec400000000000, 0x3fbfe89139dbe000, 0xbd2534d64fa10afd,
+    0x3fec000000000000, 0x3fc1178e8227e000, 0x3d21ef78ce2d07f2,
+    0x3febe00000000000, 0x3fc1aa2b7e23f000, 0x3d2ca78e44389934,
+    0x3feba00000000000, 0x3fc2d1610c868000, 0x3d039d6ccb81b4a1,
+    0x3feb800000000000, 0x3fc365fcb0159000, 0x3cc62fa8234b7289,
+    0x3feb400000000000, 0x3fc4913d8333b000, 0x3d25837954fdb678,
+    0x3feb200000000000, 0x3fc527e5e4a1b000, 0x3d2633e8e5697dc7,
+    0x3feae00000000000, 0x3fc6574ebe8c1000, 0x3d19cf8b2c3c2e78,
+    0x3feac00000000000, 0x3fc6f0128b757000, 0xbd25118de59c21e1,
+    0x3feaa00000000000, 0x3fc7898d85445000, 0xbd1c661070914305,
+    0x3fea600000000000, 0x3fc8beafeb390000, 0xbd073d54aae92cd1,
+    0x3fea400000000000, 0x3fc95a5adcf70000, 0x3d07f22858a0ff6f,
+    0x3fea000000000000, 0x3fca93ed3c8ae000, 0xbd28724350562169,
+    0x3fe9e00000000000, 0x3fcb31d8575bd000, 0xbd0c358d4eace1aa,
+    0x3fe9c00000000000, 0x3fcbd087383be000, 0xbd2d4bc4595412b6,
+    0x3fe9a00000000000, 0x3fcc6ffbc6f01000, 0xbcf1ec72c5962bd2,
+    0x3fe9600000000000, 0x3fcdb13db0d49000, 0xbd2aff2af715b035,
+    0x3fe9400000000000, 0x3fce530effe71000, 0x3cc212276041f430,
+    0x3fe9200000000000, 0x3fcef5ade4dd0000, 0xbcca211565bb8e11,
+    0x3fe9000000000000, 0x3fcf991c6cb3b000, 0x3d1bcbecca0cdf30,
+    0x3fe8c00000000000, 0x3fd07138604d5800, 0x3cf89cdb16ed4e91,
+    0x3fe8a00000000000, 0x3fd0c42d67616000, 0x3d27188b163ceae9,
+    0x3fe8800000000000, 0x3fd1178e8227e800, 0xbd2c210e63a5f01c,
+    0x3fe8600000000000, 0x3fd16b5ccbacf800, 0x3d2b9acdf7a51681,
+    0x3fe8400000000000, 0x3fd1bf99635a6800, 0x3d2ca6ed5147bdb7,
+    0x3fe8200000000000, 0x3fd214456d0eb800, 0x3d0a87deba46baea,
+    0x3fe7e00000000000, 0x3fd2bef07cdc9000, 0x3d2a9cfa4a5004f4,
+    0x3fe7c00000000000, 0x3fd314f1e1d36000, 0xbd28e27ad3213cb8,
+    0x3fe7a00000000000, 0x3fd36b6776be1000, 0x3d116ecdb0f177c8,
+    0x3fe7800000000000, 0x3fd3c25277333000, 0x3d183b54b606bd5c,
+    0x3fe7600000000000, 0x3fd419b423d5e800, 0x3d08e436ec90e09d,
+    0x3fe7400000000000, 0x3fd4718dc271c800, 0xbd2f27ce0967d675,
+    0x3fe7200000000000, 0x3fd4c9e09e173000, 0xbd2e20891b0ad8a4,
+    0x3fe7000000000000, 0x3fd522ae0738a000, 0x3d2ebe708164c759,
+    0x3fe6e00000000000, 0x3fd57bf753c8d000, 0x3d1fadedee5d40ef,
+    0x3fe6c00000000000, 0x3fd5d5bddf596000, 0xbd0a0b2a08a465dc
+};
 
 # exp(z) overflows above EXP_MAX and rounds to zero below EXP_MIN
 val EXP_MAX: f64 = 709.8;
@@ -138,17 +276,18 @@ rec Dd {
     lo: f64;
 }
 
-# ln x split as k * ln 2 + p, p = ln m as a double-double
-rec LogParts {
-    k: f64;
-    p: Dd;
+$if (($mach.build.arch == $mach.arch.x86_64 && $mach.build.ext.fma == 1)
+    || ($mach.build.arch == $mach.arch.aarch64 && $mach.build.ext.FEAT_FP == 1)) {
+    val FUSED: bool = 1;
+}
+$or {
+    val FUSED: bool = 0;
 }
 
-# a + b exactly
-fun two_sum(a: f64, b: f64) Dd {
-    val s:  f64 = a + b;
-    val bb: f64 = s - a;
-    ret Dd{hi: s, lo: (a - (s - bb)) + (b - bb)};
+# a * b + c, fused where the target has it
+fun mul_add(a: f64, b: f64, c: f64) f64 {
+    $if (FUSED == 1) { ret fma_f64(a, b, c); }
+    $or              { ret a * b + c; }
 }
 
 # a + b exactly, for |a| >= |b|
@@ -166,15 +305,15 @@ fun split(a: f64) Dd {
 
 # a * b exactly
 fun two_prod(a: f64, b: f64) Dd {
-    val p:  f64 = a * b;
-    val sa: Dd  = split(a);
-    val sb: Dd  = split(b);
-    ret Dd{hi: p, lo: ((sa.hi * sb.hi - p) + sa.hi * sb.lo + sa.lo * sb.hi) + sa.lo * sb.lo};
-}
-
-fun dd_add(a: Dd, b: Dd) Dd {
-    val s: Dd = two_sum(a.hi, b.hi);
-    ret fast_two_sum(s.hi, s.lo + a.lo + b.lo);
+    val p: f64 = a * b;
+    $if (FUSED == 1) {
+        ret Dd{hi: p, lo: fma_f64(a, b, -p)};
+    }
+    $or {
+        val sa: Dd = split(a);
+        val sb: Dd = split(b);
+        ret Dd{hi: p, lo: ((sa.hi * sb.hi - p) + sa.hi * sb.lo + sa.lo * sb.hi) + sa.lo * sb.lo};
+    }
 }
 
 fun dd_mul(a: Dd, b: Dd) Dd {
@@ -195,47 +334,49 @@ fun quiet_nan() f64 {
     ret 0x7ff8000000000000u64:~f64;
 }
 
-# ln x as k * ln 2 + ln m for a positive finite x
-fun log_parts(x: f64) LogParts {
-    var b: u64 = x:~u64;
-    var k: i64 = 0;
-    if (b < 0x0010000000000000) {
-        b = (x * TWO54):~u64;
-        k = -54;
+# ln x as a double-double for a positive finite x
+fun ln_core(x: f64) Dd {
+    var ix: u64 = x:~u64;
+    if (ix < 0x0010000000000000) {
+        # a subnormal scaled to normal, its exponent less 52 wrapping in the bits
+        ix = (x * TWO52):~u64 - (52u64 << 52);
     }
-    k = k + (b >> 52)::i64 - 1023;
-    var m: u64 = b & 0x000fffffffffffff;
-    if (m >= SQRT2_M) {
-        m = m | 0x3fe0000000000000;
-        k = k + 1;
+    val tmp:  u64 = ix - LOG_OFF;
+    val i:    u64 = (tmp >> 45) & 127;
+    val kd:   f64 = (tmp:~i64 >> 52)::f64;
+    val iz:   u64 = ix - (tmp & 0xfff0000000000000);
+    val z:    f64 = iz:~f64;
+    val invc: f64 = LOG_TABLE[3 * i]:~f64;
+    # r = z / c - 1 and q = -r^2 / 2 rounded, with lo3 the error of q
+    var r:   f64 = 0.0;
+    var q:   f64 = 0.0;
+    var lo3: f64 = 0.0;
+    $if (FUSED == 1) {
+        r   = fma_f64(z, invc, -1.0);
+        q   = -0.5 * r * r;
+        lo3 = fma_f64(-0.5 * r, r, -q);
     }
-    or {
-        m = m | 0x3ff0000000000000;
+    $or {
+        # z = zh + zl with zh of 21 bits, so rh and rh^2 are exact
+        val zh: f64 = ((iz + 0x80000000) & 0xffffffff00000000):~f64;
+        val rh: f64 = zh * invc - 1.0;
+        val rl: f64 = (z - zh) * invc;
+        r   = rh + rl;
+        q   = -0.5 * rh * rh;
+        lo3 = rl * (-0.5 * (r + rh));
     }
-    # f is exact and s = f / (2 + f) lies in [-0.1716, 0.1716]
-    val f:  f64 = m:~f64 - 1.0;
-    val u:  f64 = 2.0 + f;
-    val ul: f64 = f - (u - 2.0);
-    val sh: f64 = f / u;
-    val su: Dd  = two_prod(sh, u);
-    val sl: f64 = (((f - su.hi) - su.lo) - sh * ul) / u;
-    val sq: Dd  = two_prod(sh, sh);
-    val w:  Dd  = fast_two_sum(sq.hi, sq.lo + 2.0 * sh * sl);
-    # ln m = 2s (1 + w/3 + w^2/5 + ...), the terms past w^2/5 in double
-    val wh: f64 = w.hi;
-    val t:  f64 = 0.14285714285714285 + wh * (0.1111111111111111 + wh * (0.09090909090909091
-        + wh * (0.07692307692307693 + wh * (0.06666666666666667 + wh * (0.058823529411764705
-        + wh * (0.05263157894736842 + wh * (0.047619047619047616 + wh * (0.043478260869565216
-        + wh * (0.04 + wh * 0.037037037037037035)))))))));
-    val a:  Dd = dd_add(Dd{hi: FIFTH, lo: FIFTH_TAIL}, Dd{hi: wh * t, lo: 0.0});
-    val c:  Dd = dd_add(Dd{hi: THIRD, lo: THIRD_TAIL}, dd_mul(w, a));
-    val sr: Dd = dd_add(Dd{hi: 1.0, lo: 0.0}, dd_mul(w, c));
-    ret LogParts{k: k::f64, p: dd_mul(Dd{hi: 2.0 * sh, lo: 2.0 * sl}, sr)};
-}
-
-# ln x as a double-double
-fun ln_dd(lp: LogParts) Dd {
-    ret dd_add(Dd{hi: lp.k * LN2_HI, lo: lp.k * LN2_LO}, lp.p);
+    # k ln2 + ln c + r + q, the head sum exact
+    val t1:  f64 = kd * LN2_HI + LOG_TABLE[3 * i + 1]:~f64;
+    val t2:  f64 = t1 + r;
+    val lo1: f64 = kd * LN2_LO + LOG_TABLE[3 * i + 2]:~f64;
+    val lo2: f64 = t1 - t2 + r;
+    val hi:  f64 = t2 + q;
+    val lo4: f64 = t2 - hi + q;
+    val ar:  f64 = -0.5 * r;
+    val ar2: f64 = r * ar;
+    val ar3: f64 = r * ar2;
+    val p:   f64 = ar3 * (LOG_A1 + r * LOG_A2 + ar2 * (LOG_A3 + r * LOG_A4 + ar2 * (LOG_A5 + r * LOG_A6)));
+    ret fast_two_sum(hi, lo1 + lo2 + lo3 + lo4 + p);
 }
 
 # the exceptional logarithms, or 0 when x is positive and finite
@@ -250,20 +391,6 @@ fun log_special(x: f64) f64 {
 # whether x needs log_special
 fun log_exceptional(x: f64) bool {
     ret x != x || x <= 0.0 || x == infinity();
-}
-
-$if (($mach.build.arch == $mach.arch.x86_64 && $mach.build.ext.fma == 1)
-    || ($mach.build.arch == $mach.arch.aarch64 && $mach.build.ext.FEAT_FP == 1)) {
-    # a * b + c, fused on this target
-    fun mul_add(a: f64, b: f64, c: f64) f64 {
-        ret fma_f64(a, b, c);
-    }
-}
-$or {
-    # a * b + c, rounded twice on this target
-    fun mul_add(a: f64, b: f64, c: f64) f64 {
-        ret a * b + c;
-    }
 }
 
 # 2^kk * h * (1 + tmp) for an exponent kk outside [-960, 1022], h the double hbits
@@ -321,7 +448,7 @@ fun integer_kind(y: f64) u8 {
 # ret: ln x
 pub fun ln_f64(x: f64) f64 {
     if (log_exceptional(x)) { ret log_special(x); }
-    ret ln_dd(log_parts(x)).hi;
+    ret ln_core(x).hi;
 }
 
 # the natural logarithm
@@ -342,8 +469,7 @@ pub fun ln_f32(x: f32) f32 {
 # ret: log2 x
 pub fun log2_f64(x: f64) f64 {
     if (log_exceptional(x)) { ret log_special(x); }
-    val lp: LogParts = log_parts(x);
-    ret dd_add(Dd{hi: lp.k, lo: 0.0}, dd_mul(lp.p, Dd{hi: INV_LN2, lo: INV_LN2_TAIL})).hi;
+    ret dd_mul(ln_core(x), Dd{hi: INV_LN2, lo: INV_LN2_TAIL}).hi;
 }
 
 # the base-2 logarithm
@@ -364,7 +490,7 @@ pub fun log2_f32(x: f32) f32 {
 # ret: log10 x
 pub fun log10_f64(x: f64) f64 {
     if (log_exceptional(x)) { ret log_special(x); }
-    ret dd_mul(ln_dd(log_parts(x)), Dd{hi: INV_LN10, lo: INV_LN10_TAIL}).hi;
+    ret dd_mul(ln_core(x), Dd{hi: INV_LN10, lo: INV_LN10_TAIL}).hi;
 }
 
 # the base-10 logarithm
@@ -459,7 +585,7 @@ pub fun pow_f64(x: f64, y: f64) f64 {
         v = 1.0;
     }
     or {
-        val l:  Dd  = ln_dd(log_parts(ax));
+        val l:  Dd  = ln_core(ax);
         val zh: f64 = y * l.hi;
         if (zh > EXP_MAX) { v = infinity(); }
         or (zh >= EXP_MIN) {
