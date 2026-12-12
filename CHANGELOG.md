@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-12
+
+### Changed
+
+- `ln`, `log2`, `log10` and the logarithm inside `pow` share a table-driven kernel with a degree 8 polynomial in place of the 11-term series. `ln` is about 10x faster, `log2` and `log10` 6 to 9x and `pow` 3 to 5x. `ln`, `log2` and `log10` stay under 0.51 ulp, `pow` under 0.54 ulp, and FMA is used where the target has it (#22).
+- The ARM optimized-routines MIT notice both kernels adapt is in `src/scalar.LICENSE` (#22).
+
 ## [0.1.3] - 2026-12-12
 
 ### Changed
