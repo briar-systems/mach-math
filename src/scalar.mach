@@ -494,15 +494,23 @@ $if (FUSED == 1 || DISPATCH == 1) {
         ret exp_core_body(1, x, xt, kx);
     }
 }
-
-$if (FUSED == 0) {
-    fun ln_core_split(x: f64) Dd {
-        ret ln_core_body(0, x);
+$or {
+    # named by ln_core and exp_core, never called where nothing fuses
+    fun ln_core_fused(x: f64) Dd {
+        ret ln_core_body(1, x);
     }
 
-    fun exp_core_split(x: f64, xt: f64, kx: i64) f64 {
-        ret exp_core_body(0, x, xt, kx);
+    fun exp_core_fused(x: f64, xt: f64, kx: i64) f64 {
+        ret exp_core_body(1, x, xt, kx);
     }
+}
+
+fun ln_core_split(x: f64) Dd {
+    ret ln_core_body(0, x);
+}
+
+fun exp_core_split(x: f64, xt: f64, kx: i64) f64 {
+    ret exp_core_body(0, x, xt, kx);
 }
 
 # ln_core_body through its outlined instance
