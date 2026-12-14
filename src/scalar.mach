@@ -413,18 +413,40 @@ fun exp_outside(tmp: f64, hbits: u64, kk: i64) f64 {
     ret y * pow2(-1022);
 }
 
-# 2^kx * exp(x + xt) for |xt| at most a few ulps of x and the result's exponent in [-1081, 1024]
-fun exp_core(x: f64, xt: f64, kx: i64) f64 {
+# exp's reduced argument and the table step it scales by
+# ---
+# r: the remainder, at most ln 2 / 256 in magnitude
+# t: the reduction's integer, 128 steps of the table per power of two
+rec ExpReduced {
+    r: f64;
+    t: i64;
+}
+
+# x as t * ln 2 / 128 + r
+#[inline("always")]
+fun exp_reduce(x: f64) ExpReduced {
     val kd: f64 = mul_add(x, EXP_INV_LN2_N, EXP_SHIFT);
     val ki: i64 = (kd:~u64 - EXP_SHIFT_BITS):~i64;
     val kf: f64 = kd - EXP_SHIFT;
-    val r:  f64 = mul_add(kf, EXP_NEG_LN2_LO_N, mul_add(kf, EXP_NEG_LN2_HI_N, x)) + xt;
-    val t:  i64 = ki + (kx << 7);
+    ret ExpReduced{r: mul_add(kf, EXP_NEG_LN2_LO_N, mul_add(kf, EXP_NEG_LN2_HI_N, x)), t: ki};
+}
+
+# the polynomial of r around the table entry t selects, less one
+#[inline("always")]
+fun exp_poly(r: f64, t: i64) f64 {
     val j:  u64 = (t & 127):~u64;
-    val kk: i64 = t >> 7;
     val r2: f64 = r * r;
-    val p:  f64 = mul_add(r2 * r2, mul_add(r, EXP_C5, EXP_C4), mul_add(r2, mul_add(r, EXP_C3, EXP_C2), EXP_TABLE[2 * j]:~f64 + r));
-    val hb: u64 = EXP_TABLE[2 * j + 1];
+    ret mul_add(r2 * r2, mul_add(r, EXP_C5, EXP_C4), mul_add(r2, mul_add(r, EXP_C3, EXP_C2), EXP_TABLE[2 * j]:~f64 + r));
+}
+
+# 2^kx * exp(x + xt) for |xt| at most a few ulps of x and the result's exponent in [-1081, 1024]
+fun exp_core(x: f64, xt: f64, kx: i64) f64 {
+    val red: ExpReduced = exp_reduce(x);
+    val r:   f64        = red.r + xt;
+    val t:   i64        = red.t + (kx << 7);
+    val p:   f64        = exp_poly(r, t);
+    val hb:  u64        = EXP_TABLE[2 * (t & 127):~u64 + 1];
+    val kk:  i64        = t >> 7;
     # below 2^-960 the product s * p could round on the subnormal grid
     if (kk >= -960 && kk <= 1022) {
         val s: f64 = (hb + (kk:~u64 << 52)):~f64;
@@ -513,6 +535,13 @@ pub fun log10_f32(x: f32) f32 {
 # x:   exponent
 # ret: e^x
 pub fun exp_f64(x: f64) f64 {
+    # below 512 in magnitude the scale stays in [-960, 1022], so the result is
+    # the core's without its range test; a nan fails the compare
+    if (abs_f64(x) < 512.0) {
+        val red: ExpReduced = exp_reduce(x);
+        val s:   f64        = (EXP_TABLE[2 * (red.t & 127):~u64 + 1] + ((red.t >> 7):~u64 << 52)):~f64;
+        ret mul_add(s, exp_poly(red.r, red.t), s);
+    }
     if (x != x)      { ret x + x; }
     if (x > EXP_MAX) { ret infinity(); }
     if (x < EXP_MIN) { ret 0.0; }
