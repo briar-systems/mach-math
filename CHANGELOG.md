@@ -9,6 +9,13 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-15
+
+### Changed
+
+- `exp_f64` takes `|x|` below 512 on one compare and calls no shared core, 62 instructions per call where it was 80. Results are bit-identical (#26).
+- On an x86-64 target without `fma`, `exp`, `exp2`, `ln`, `log2`, `log10` and `pow` (f64, and f32 through them) take a fused body when the processor has FMA, chosen once on the first call from `std.system.cpu.features()`. Fused results are the bits a target with `fma` gives, and the split path's are unchanged. A target with `fma`, or aarch64, calls the fused body directly (#28).
+- std is `^10.18.0`, the first release that reports `fma`, and the compiler range is `^8.11.1`, which that std requires (#28).
 ## [0.1.4] - 2026-12-12
 
 ### Changed
