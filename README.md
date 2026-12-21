@@ -5,7 +5,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/briar-systems/mach-math?color=FF00FF&labelColor=000000" alt="License"></a>
 </p>
 
-**A Mach library for vector-space and scalar math: 4x4 matrices, quaternions, and exponentials, logarithms and powers.**
+**A Mach library for vector-space and scalar math: 4x4 matrices, quaternions, and exponentials, logarithms, powers, sines and cosines.**
 
 ## Usage
 
@@ -26,8 +26,8 @@ use math.scalar;
 ```
 
 `math.mat4` holds 4x4 matrices, `math.quat` holds quaternions, and
-`math.scalar` holds `ln`, `log2`, `log10`, `exp`, `exp2` and `pow` at f32 and
-f64, each faithfully rounded.
+`math.scalar` holds `ln`, `log2`, `log10`, `exp`, `exp2`, `pow`, `sin` and
+`cos` at f32 and f64, each faithfully rounded.
 
 
 ## Contributing
