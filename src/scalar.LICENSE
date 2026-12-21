@@ -25,3 +25,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+
+
+sin_kernel, cos_kernel and reduce_medium in scalar.mach, with their
+coefficients and the three-part pi/2, are adapted from fdlibm (k_sin.c, k_cos.c
+and e_rem_pio2.c), used under the notice below.
+
+fdlibm
+------
+
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.

@@ -1,5 +1,6 @@
-# scalar exponentials, logarithms and powers at f32 and f64
-# both kernels adapt ARM optimized-routines exp and pow, MIT, notice in scalar.LICENSE
+# scalar exponentials, logarithms, powers, sines and cosines at f32 and f64
+# the exp and ln kernels adapt ARM optimized-routines exp and pow, MIT, and the
+# sine and cosine adapt fdlibm, notices in scalar.LICENSE
 #
 # the logarithm is table driven. it writes x as 2^k * z with z in [0.7057,
 # 1.4115), takes c near z from a 128-entry table holding 1 / c and ln c (a
@@ -25,9 +26,20 @@
 # set for all from std.system.cpu.features(). a fused result is the same bits
 # as on a target with fma, and the bounds hold either way.
 #
+# the sine and cosine reduce |x| to n quarter turns plus a remainder r in
+# [-pi/4, pi/4] held as a double-double, and evaluate fdlibm's degree 13 sine
+# or degree 14 cosine kernel on r by n's low two bits. below 2^20 * pi/2 the
+# reduction subtracts n * pi/2 with pi/2 in 33-bit parts, up to three of them
+# as the remainder cancels. above it a payne-hanek reduction multiplies the
+# significand by 192 bits of 2/pi chosen by the exponent, so every finite double
+# reduces with over 70 correct bits. both are measured under 0.74 ulp, stated
+# as within 1 ulp, and use no fused multiply-add, so every target gives the
+# same bits.
+#
 # the f32 functions widen to f64, call the f64 one and narrow, so their error
 # is under one f32 ulp.
 
+use std.math.bits.clz;
 use std.math.float.abs_f64;
 use std.math.float.fma_f64;
 use std.math.float.round_even_f64;
@@ -757,6 +769,240 @@ pub fun pow_f32(x: f32, y: f32) f32 {
     ret pow_f64(x::f64, y::f64)::f32;
 }
 
+# reduction by pi/2 below 2^20 * pi/2: PIO2_1 and PIO2_2 hold 33 bits each, so n times either is exact for n up to 2^20
+val INV_PIO2: f64 = 0.6366197723675814;
+val PIO2_1:   f64 = 1.5707963267341256;      # pi/2 to 33 bits
+val PIO2_1T:  f64 = 6.077100506506192e-11;   # pi/2 - PIO2_1
+val PIO2_2:   f64 = 6.077100506303966e-11;   # the next 33 bits
+val PIO2_2T:  f64 = 2.0222662487959506e-21;  # pi/2 - PIO2_1 - PIO2_2
+val PIO2_3:   f64 = 2.0222662487111665e-21;  # the next 33 bits
+val PIO2_3T:  f64 = 8.4784276603689e-32;     # pi/2 - PIO2_1 - PIO2_2 - PIO2_3
+
+val PIO2:      f64 = 1.5707963267948966;
+val PIO2_TAIL: f64 = 6.123233995736766e-17;  # pi/2 - PIO2
+
+# the bits of the reduction's bounds: |x| below SIN_TINY has sin x rounding to x,
+# below COS_TINY cos x rounding to 1, below TRIG_KERNEL the kernels take x as it
+# is, and below TRIG_MEDIUM the reduction is by the three-part pi/2
+val SIN_TINY:    u64 = 0x3e50000000000000;  # 2^-26
+val COS_TINY:    u64 = 0x3e46a09e00000000;  # just under 2^-27 * sqrt(2)
+val TRIG_KERNEL: u64 = 0x3fe921fc00000000;  # just over pi/4
+val TRIG_MEDIUM: u64 = 0x413921fb00000000;  # just under 2^20 * pi/2
+
+# sin(r) on |r| <= pi/4 as r + r^3 (S1 + r^2 S2 + ... + r^10 S6), error under 2^-58, coefficients from fdlibm
+val SIN_S1: f64 = -0.16666666666666632;
+val SIN_S2: f64 = 0.00833333333332249;
+val SIN_S3: f64 = -0.0001984126982985795;
+val SIN_S4: f64 = 2.7557313707070068e-06;
+val SIN_S5: f64 = -2.5050760253406863e-08;
+val SIN_S6: f64 = 1.58969099521155e-10;
+
+# cos(r) on |r| <= pi/4 as 1 - r^2 / 2 + r^4 (C1 + r^2 C2 + ... + r^10 C6), error under 2^-58, coefficients from fdlibm
+val COS_C1: f64 = 0.0416666666666666;
+val COS_C2: f64 = -0.001388888888887411;
+val COS_C3: f64 = 2.480158728947673e-05;
+val COS_C4: f64 = -2.7557314351390663e-07;
+val COS_C5: f64 = 2.087572321298175e-09;
+val COS_C6: f64 = -1.1359647557788195e-11;
+
+# the bits of 2/pi after the point, word i holding bits 64i - 63 to 64i and word 0 the zero bits before them
+val TWO_OVER_PI_BITS: [20]u64 = [20]u64{
+    0x0000000000000000, 0xa2f9836e4e441529, 0xfc2757d1f534ddc0, 0xdb6295993c439041,
+    0xfe5163abdebbc561, 0xb7246e3a424dd2e0, 0x06492eea09d1921c, 0xfe1deb1cb129a73e,
+    0xe88235f52ebb4484, 0xe99c7026b45f7e41, 0x3991d639835339f4, 0x9c845f8bbdf9283b,
+    0x1ff897ffde05980f, 0xef2f118b5a0a6d1f, 0x6d367ecf27cb09b7, 0x4f463f669e5fea2d,
+    0x7527bac7ebe5f17b, 0x3d0739f78a5292ea, 0x6bfb5fb11f8d5d08, 0x56033046fc7b6bab
+};
+
+# an angle as whole quarter turns and a remainder
+# ---
+# n: the quarter turns, of which only the low two bits matter
+# r: the remainder as a double-double, at most a little over pi/4 in magnitude
+rec QuarterTurns {
+    n: u64;
+    r: Dd;
+}
+
+# the biased exponent of a positive finite double
+fun exponent_bits(x: f64) i64 {
+    ret (x:~u64 >> 52):~i64;
+}
+
+# a positive x in [pi/4, 2^20 * pi/2) as quarter turns, after fdlibm's __ieee754_rem_pio2
+#
+# each round subtracts n times the next 33 bits of pi/2 exactly, and a further
+# round runs only when the remainder has cancelled enough bits to need it. three
+# rounds carry pi/2 to 151 bits, enough for every double in the range.
+fun reduce_medium(x: f64) QuarterTurns {
+    val n:  f64 = round_even_f64(x * INV_PIO2);
+    val ex: i64 = exponent_bits(x);
+    # r - w is the remainder, w the part of n * pi/2 the head subtraction left out
+    var r: f64 = x - n * PIO2_1;
+    var w: f64 = n * PIO2_1T;
+    var y: f64 = r - w;
+    if (ex - exponent_bits(abs_f64(y)) > 16) {
+        val t: f64 = r;
+        r = t - n * PIO2_2;
+        w = n * PIO2_2T - ((t - r) - n * PIO2_2);
+        y = r - w;
+        if (ex - exponent_bits(abs_f64(y)) > 49) {
+            val u: f64 = r;
+            r = u - n * PIO2_3;
+            w = n * PIO2_3T - ((u - r) - n * PIO2_3);
+            y = r - w;
+        }
+    }
+    ret QuarterTurns{n: n::u64, r: Dd{hi: y, lo: (r - y) - w}};
+}
+
+# 64 bits of 2/pi from bit 64q + s - 63 after the point on, for s in [0, 63]
+fun two_over_pi_window(q: u64, s: u64) u64 {
+    if (s == 0) { ret TWO_OVER_PI_BITS[q]; }
+    ret (TWO_OVER_PI_BITS[q] << s) | (TWO_OVER_PI_BITS[q + 1] >> (64 - s));
+}
+
+# a finite x of at least 2^20 * pi/2 as quarter turns, a Payne-Hanek reduction
+#
+# x is m * 2^(e - 52) for an integer m of 53 bits. the bits of 2/pi before bit
+# e - 53 multiply m to a multiple of 4 and add only whole turns, so m multiplies
+# the 192 bits from there, and the product modulo 2^192 is x * 2/pi modulo 4
+# with 190 bits after the point. the bits past the window move it by under
+# 2^-137, and no double lies within 2^-61 of a multiple of pi/2, so the
+# remainder keeps over 70 correct bits.
+fun reduce_large(x: f64) QuarterTurns {
+    val bits: u64 = x:~u64;
+    val m:    u64 = (bits & 0x000fffffffffffff) | 0x0010000000000000;
+    # bit e - 53 of 2/pi is bit e + 10 of the table, e + 10 = biased exponent - 1013
+    val b:  u64 = (bits >> 52) - 1013;
+    val w0: u64 = two_over_pi_window(b >> 6, b & 63);
+    val w1: u64 = two_over_pi_window((b >> 6) + 1, b & 63);
+    val w2: u64 = two_over_pi_window((b >> 6) + 2, b & 63);
+    # m * (w0:w1:w2) modulo 2^192 as the words f2:f1:f0
+    val p2: u128 = m::u128 * w2::u128;
+    val p1: u128 = m::u128 * w1::u128;
+    val s1: u128 = (p1 & 0xffffffffffffffff) + (p2 >> 64);
+    var f0: u64  = p2::u64;
+    var f1: u64  = s1::u64;
+    var f2: u64  = m * w0 + (p1 >> 64)::u64 + (s1 >> 64)::u64;
+    # the nearest quarter turn, leaving a signed fraction of at most 2^189
+    val n: u64 = (f2 + (1u64 << 61)) >> 62;
+    f2 = f2 - (n << 62);
+    val neg: bool = (f2 >> 63) != 0;
+    if (neg) {
+        f0 = ~f0 + 1;
+        f1 = ~f1 + (f0 == 0)::u64;
+        f2 = ~f2 + (f0 == 0 && f1 == 0)::u64;
+    }
+    # the top 128 bits of the magnitude, normalized, as (head + tail) * 2^scale quarter turns
+    var scale: i64 = -62;
+    if (f2 == 0) {
+        f2    = f1;
+        f1    = f0;
+        f0    = 0;
+        scale = scale - 64;
+    }
+    val z: u64 = clz(f2);
+    if (z != 0) {
+        f2 = (f2 << z) | (f1 >> (64 - z));
+        f1 = (f1 << z) | (f0 >> (64 - z));
+    }
+    scale = scale - z::i64;
+    val head: f64 = (f2 & 0xfffffffffffff800)::f64;
+    val tail: f64 = (f2 & 0x7ff)::f64 + f1::f64 * pow2(-64);
+    val t:    Dd  = fast_two_sum(head, tail);
+    val k:    f64 = pow2(scale);
+    val r:    Dd  = dd_mul(0, Dd{hi: t.hi * k, lo: t.lo * k}, Dd{hi: PIO2, lo: PIO2_TAIL});
+    if (neg) { ret QuarterTurns{n: n, r: Dd{hi: -r.hi, lo: -r.lo}}; }
+    ret QuarterTurns{n: n, r: r};
+}
+
+# a positive finite x above pi/4 as quarter turns
+fun reduce_quarter_turns(x: f64) QuarterTurns {
+    if (x:~u64 < TRIG_MEDIUM) { ret reduce_medium(x); }
+    ret reduce_large(x);
+}
+
+# sin(x + y) for |x + y| at most a little over pi/4 and |y| under an ulp of x, after fdlibm's __kernel_sin
+fun sin_kernel(x: f64, y: f64) f64 {
+    val z: f64 = x * x;
+    val w: f64 = z * z;
+    val r: f64 = SIN_S2 + z * (SIN_S3 + z * SIN_S4) + z * w * (SIN_S5 + z * SIN_S6);
+    val v: f64 = z * x;
+    ret x - ((z * (0.5 * y - v * r) - y) - v * SIN_S1);
+}
+
+# cos(x + y) for |x + y| at most a little over pi/4 and |y| under an ulp of x, after fdlibm's __kernel_cos
+fun cos_kernel(x: f64, y: f64) f64 {
+    val z:  f64 = x * x;
+    val w:  f64 = z * z;
+    val r:  f64 = z * (COS_C1 + z * (COS_C2 + z * COS_C3)) + w * w * (COS_C4 + z * (COS_C5 + z * COS_C6));
+    val hz: f64 = 0.5 * z;
+    val u:  f64 = 1.0 - hz;
+    ret u + (((1.0 - u) - hz) + (z * r - x * y));
+}
+
+# the sine of q.n quarter turns plus q.r
+fun quarter_turns_sin(q: QuarterTurns) f64 {
+    var v: f64 = 0.0;
+    if ((q.n & 1) == 0) { v = sin_kernel(q.r.hi, q.r.lo); }
+    or                  { v = cos_kernel(q.r.hi, q.r.lo); }
+    if ((q.n & 2) != 0) { ret -v; }
+    ret v;
+}
+
+# the sine of an angle in radians
+#
+# within 1 ulp for every finite x, the largest included. sin of +0 or -0 is
+# that zero, and of an infinity or a nan a nan.
+# ---
+# x:   angle in radians
+# ret: sin x
+pub fun sin_f64(x: f64) f64 {
+    val ab: u64 = x:~u64 & 0x7fffffffffffffff;
+    if (ab < SIN_TINY)            { ret x; }
+    if (ab < TRIG_KERNEL)         { ret sin_kernel(x, 0.0); }
+    if (ab >= 0x7ff0000000000000) { ret x - x; }
+    val v: f64 = quarter_turns_sin(reduce_quarter_turns(ab:~f64));
+    if ((x:~u64 >> 63) != 0) { ret -v; }
+    ret v;
+}
+
+# the sine of an angle in radians
+#
+# sin of +0 or -0 is that zero, and of an infinity or a nan a nan.
+# ---
+# x:   angle in radians
+# ret: sin x
+pub fun sin_f32(x: f32) f32 {
+    ret sin_f64(x::f64)::f32;
+}
+
+# the cosine of an angle in radians
+#
+# within 1 ulp for every finite x, the largest included. cos of +0 or -0 is 1,
+# and of an infinity or a nan a nan.
+# ---
+# x:   angle in radians
+# ret: cos x
+pub fun cos_f64(x: f64) f64 {
+    val ab: u64 = x:~u64 & 0x7fffffffffffffff;
+    if (ab < COS_TINY)            { ret 1.0; }
+    if (ab < TRIG_KERNEL)         { ret cos_kernel(x, 0.0); }
+    if (ab >= 0x7ff0000000000000) { ret x - x; }
+    val q: QuarterTurns = reduce_quarter_turns(ab:~f64);
+    ret quarter_turns_sin(QuarterTurns{n: q.n + 1, r: q.r});
+}
+
+# the cosine of an angle in radians
+#
+# cos of +0 or -0 is 1, and of an infinity or a nan a nan.
+# ---
+# x:   angle in radians
+# ret: cos x
+pub fun cos_f32(x: f32) f32 {
+    ret cos_f64(x::f64)::f32;
+}
+
 # the public functions, one per field, as a set that is fused or split throughout
 rec Kernels {
     ln:    fun(f64) f64;
@@ -1010,5 +1256,97 @@ test scalar__f32_narrows_once {
     if (exp_f32(89.0) != 1.0 / z)                        { ret 4; }
     if (exp2_f32(-149.0):~u32 != 1)                      { ret 5; }
     if (log10_f32(100.0) != 2.0 || log2_f32(8.0) != 3.0) { ret 6; }
+    ret 0;
+}
+
+# a reference sine and cosine, as bits
+#[testing]
+rec TrigRow {
+    x:   u64;
+    sin: u64;
+    cos: u64;
+}
+
+# correctly rounded values, computed at 4000 bits. the rows run from below
+# SIN_TINY through the kernel's bound, the three medium rounds (321307.959...
+# lies within 2^-54 of 204551 quarter turns) and both sides of TRIG_MEDIUM, to
+# 1e22, the largest double and 6381956970095103 * 2^797, the double nearest a
+# multiple of pi/2
+#[testing]
+val TRIG_ROWS: [23]TrigRow = [23]TrigRow{
+    TrigRow{x: 0x3e10000000000000, sin: 0x3e10000000000000, cos: 0x3ff0000000000000},
+    TrigRow{x: 0x3e45798ee2308c3a, sin: 0x3e45798ee2308c3a, cos: 0x3ff0000000000000},
+    TrigRow{x: 0x3fe0000000000000, sin: 0x3fdeaee8744b05f0, cos: 0x3fec1528065b7d50},
+    TrigRow{x: 0x3ff0000000000000, sin: 0x3feaed548f090cee, cos: 0x3fe14a280fb5068c},
+    TrigRow{x: 0xc004000000000000, sin: 0xbfe326af0dcfcab1, cos: 0xbfe9a2f7ef858b7d},
+    TrigRow{x: 0x3fe921fb54442d18, sin: 0x3fe6a09e667f3bcc, cos: 0x3fe6a09e667f3bcd},
+    TrigRow{x: 0x3fe921fb67eacae5, sin: 0x3fe6a09e74646aa0, cos: 0x3fe6a09e589a0cf1},
+    TrigRow{x: 0x4000000000000000, sin: 0x3fed18f6ead1b446, cos: 0xbfdaa22657537205},
+    TrigRow{x: 0x400921fb54442d18, sin: 0x3ca1a62633145c07, cos: 0xbff0000000000000},
+    TrigRow{x: 0x3ff921fb54442d18, sin: 0x3ff0000000000000, cos: 0x3c91a62633145c07},
+    TrigRow{x: 0x4024000000000000, sin: 0xbfe1689ef5f34f52, cos: 0xbfead9ac890c6b1f},
+    TrigRow{x: 0x4059000000000000, sin: 0xbfe03425b78c4db8, cos: 0x3feb981dbf665fdf},
+    TrigRow{x: 0x40c81cd6c8b43958, sin: 0xbfe687d5890974a5, cos: 0x3fe6b94c3bbe24b8},
+    TrigRow{x: 0x41139c6fd67805a7, sin: 0xbff0000000000000, cos: 0xbc8988efe18ff83f},
+    TrigRow{x: 0x413921fb00000000, sin: 0xbfd4b02e5be91e9e, cos: 0x3fee4831257a62da},
+    TrigRow{x: 0x413921fc00000000, sin: 0x3fe3e479a61836eb, cos: 0x3fe910d18d26c0d4},
+    TrigRow{x: 0x4202a05f20000000, sin: 0xbfdf334c7896a4e3, cos: 0x3febf098901c931a},
+    TrigRow{x: 0x4480f0cf064dd592, sin: 0xbfeb453ab76bf397, cos: 0x3fe0be2cef01c8f4},
+    TrigRow{x: 0xc480f0cf064dd592, sin: 0x3feb453ab76bf397, cos: 0x3fe0be2cef01c8f4},
+    TrigRow{x: 0x7e37e43c8800759c, sin: 0xbfea2c16b010e385, cos: 0xbfe2699022adc4c1},
+    TrigRow{x: 0x7fefffffffffffff, sin: 0x3f7452fc98b34e97, cos: 0xbfefffe62ecfab75},
+    TrigRow{x: 0x7506ac5b262ca1ff, sin: 0x3ff0000000000000, cos: 0xbc214ae72e6ba22f},
+    TrigRow{x: 0x0000000000000001, sin: 0x0000000000000001, cos: 0x3ff0000000000000}
+};
+
+# whether got is want or a neighbour of it
+#[testing]
+fun within_one_ulp_bits(got: u64, want: u64) bool {
+    ret got == want || got == want + 1 || got + 1 == want;
+}
+
+test scalar__trig_within_one_ulp_of_reference {
+    var i: u64 = 0;
+    for (i < 23) {
+        val x: f64 = TRIG_ROWS[i].x:~f64;
+        if (!within_one_ulp_bits(sin_f64(x):~u64, TRIG_ROWS[i].sin)) { ret (i + 1)::i32; }
+        if (!within_one_ulp_bits(cos_f64(x):~u64, TRIG_ROWS[i].cos)) { ret (i + 101)::i32; }
+        i = i + 1;
+    }
+    ret 0;
+}
+
+test scalar__trig_special_cases {
+    val z:   f64 = 0.0;
+    val inf: f64 = 1.0 / z;
+    val nan: f64 = z / z;
+    if (sin_f64(z):~u64 != 0 || sin_f64(-z):~u64 != 0x8000000000000000) { ret 1; }
+    if (cos_f64(z) != 1.0 || cos_f64(-z) != 1.0)                        { ret 2; }
+    val a: f64 = sin_f64(inf);
+    val b: f64 = sin_f64(-inf);
+    val c: f64 = cos_f64(inf);
+    val d: f64 = cos_f64(-inf);
+    if (a == a || b == b || c == c || d == d) { ret 3; }
+    val e: f64 = sin_f64(nan);
+    val f: f64 = cos_f64(nan);
+    if (e == e || f == f) { ret 4; }
+    val g: f32 = sin_f32(inf::f32);
+    val h: f32 = cos_f32(nan::f32);
+    if (g == g || h == h)                            { ret 5; }
+    if (sin_f32(-z::f32):~u32 != 0x80000000)         { ret 6; }
+    if (cos_f32(-z::f32) != 1.0)                     { ret 7; }
+    if (sin_f64(-5e-324):~u64 != 0x8000000000000001) { ret 8; }
+    ret 0;
+}
+
+test scalar__trig_f32_narrows_once {
+    if (sin_f32(0.5):~u32 != 0x3ef57744)   { ret 1; }
+    if (cos_f32(0.5):~u32 != 0x3f60a940)   { ret 2; }
+    if (sin_f32(2.0):~u32 != 0x3f68c7b7)   { ret 3; }
+    if (cos_f32(2.0):~u32 != 0xbed51133)   { ret 4; }
+    if (sin_f32(100.0):~u32 != 0xbf01a12e) { ret 5; }
+    if (cos_f32(100.0):~u32 != 0x3f5cc0ee) { ret 6; }
+    if (sin_f32(1e10):~u32 != 0xbef99a64)  { ret 7; }
+    if (cos_f32(1e10):~u32 != 0x3f5f84c5)  { ret 8; }
     ret 0;
 }
