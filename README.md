@@ -14,7 +14,7 @@ Add the dependency to `mach.toml`:
 ```toml
 [dep.math]
 git = "https://github.com/briar-systems/mach-math"
-version = "^0.1.0"
+version = "^0.2.0"
 ```
 
 Then import each module by its source path in the package:

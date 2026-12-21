@@ -9,6 +9,12 @@ Each release groups its entries under `Added`, `Changed`, `Deprecated`, `Removed
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
+### Added
+
+- `math.scalar`: `sin` and `cos` at f32 and f64 (`sin_f64`, `cos_f64`, `sin_f32`, `cos_f32`). The f64 functions are within 1 ulp for every finite argument up to the largest double, reducing below 2^20 * pi/2 by a three-part pi/2 and above it by a Payne-Hanek reduction over the bits of 2/pi, and evaluating fdlibm's kernels. sin keeps the sign of a zero, and a nan or infinity gives a nan. fdlibm's notice is in `src/scalar.LICENSE` (#31).
+
 ## [0.1.5] - 2026-12-15
 
 ### Changed
